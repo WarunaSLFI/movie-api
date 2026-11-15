@@ -1,3 +1,8 @@
 node_modules/
 .DS_Store
 *.log
+
+# Python (fastapi-movies)
+.venv/
+__pycache__/
+.pytest_cache/

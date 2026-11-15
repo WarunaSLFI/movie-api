@@ -4,6 +4,7 @@ A REST API for managing a movie collection, built with **Node.js** and **Express
 
 - **Week 1:** first endpoints (`GET`, `POST`), in-memory data, REST Client and Postman tests.
 - **Week 2:** complete CRUD (`PUT`, `PATCH`, `DELETE`), input validation with consistent JSON errors, query parameters for filtering and sorting, Morgan request logging, fallback and error-handling middleware, systematic tests.
+- **Week 3:** the same API ported to **Python FastAPI** with Pydantic models and Swagger UI, in [`fastapi-movies/`](fastapi-movies/README.md).
 
 The movie data is stored **in memory** (a JavaScript array). A database is added later in the course.
 
@@ -131,7 +132,8 @@ movie-api/
 ├── postman/             Postman collection
 ├── test/                Automated tests (node:test)
 ├── eslint.config.js     ESLint rules
-└── .prettierrc.json     Prettier settings
+├── .prettierrc.json     Prettier settings
+└── fastapi-movies/      Week 3: the same API with Python FastAPI
 ```
 
 ## Why the data disappears

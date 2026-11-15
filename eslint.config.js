@@ -2,7 +2,7 @@ const js = require("@eslint/js");
 const globals = require("globals");
 
 module.exports = [
-  { ignores: ["node_modules/"] },
+  { ignores: ["node_modules/", "fastapi-movies/.venv/"] },
   js.configs.recommended,
   {
     // Server code: Node.js, CommonJS (require / module.exports)
