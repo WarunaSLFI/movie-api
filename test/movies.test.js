@@ -1,55 +1,122 @@
-// Automated version of the Week 2 test cases (Task 5). Run with: npm test
-// The tests share one server and one movies array, so they run in order.
+// Automated tests for the database-backed Movie API (Week 4). Run with: npm test
+//
+// The tests use their own database, backend_course_test, so they never touch
+// the movies in backend_course. Before the tests run, database.sql is executed
+// in the test database, so every run starts from the same five movies.
+// The connection settings (host, port, user, password) come from .env.
+// The tests share one server and one table, so they run in order.
 process.env.NODE_ENV = "test";
+process.env.PGDATABASE = "backend_course_test"; // set before dotenv: not overwritten
+
+require("dotenv").config({ quiet: true });
 
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { Client } = require("pg");
 const app = require("../app");
+const pool = require("../db");
 
+const TEST_DATABASE = process.env.PGDATABASE;
 let server;
 let baseUrl;
 
+// Creates the test database the first time the tests are run.
+async function createTestDatabaseIfMissing() {
+  const client = new Client({
+    host: process.env.PGHOST,
+    port: Number(process.env.PGPORT),
+    user: process.env.PGUSER,
+    password: process.env.PGPASSWORD,
+    database: "postgres",
+  });
+  await client.connect();
+  try {
+    const result = await client.query(
+      "SELECT 1 FROM pg_database WHERE datname = $1",
+      [TEST_DATABASE],
+    );
+    if (result.rows.length === 0) {
+      await client.query(`CREATE DATABASE ${TEST_DATABASE}`);
+    }
+  } finally {
+    await client.end();
+  }
+}
+
 before(async () => {
+  assert.equal(TEST_DATABASE, "backend_course_test"); // safety check
+  await createTestDatabaseIfMissing();
+  const sql = fs.readFileSync(
+    path.join(__dirname, "..", "database.sql"),
+    "utf8",
+  );
+  await pool.query(sql);
+
   server = app.listen(0); // any free port
   await new Promise((resolve) => server.once("listening", resolve));
   baseUrl = `http://localhost:${server.address().port}`;
 });
 
-after(() => server.close());
+after(async () => {
+  server.close();
+  await pool.end();
+});
 
-async function request(method, path, body) {
+async function request(method, urlPath, body) {
   const init = { method, headers: {} };
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = typeof body === "string" ? body : JSON.stringify(body);
   }
-  const res = await fetch(baseUrl + path, init);
+  const res = await fetch(baseUrl + urlPath, init);
   const text = await res.text();
   return { status: res.status, text, body: text ? JSON.parse(text) : null };
+}
+
+// Reads a row straight from PostgreSQL, without the API.
+async function databaseRow(id) {
+  const result = await pool.query("SELECT * FROM movies WHERE id = $1", [id]);
+  return result.rows[0];
 }
 
 const titles = (list) => list.map((movie) => movie.title);
 const notFound = {
   error: { code: "MOVIE_NOT_FOUND", message: "Movie not found" },
 };
+const maximumYear = new Date().getFullYear() + 5;
+
+/* ---------- Database health ---------- */
+
+test("GET /health/database returns the database time", async () => {
+  const res = await request("GET", "/health/database");
+  assert.equal(res.status, 200);
+  assert.equal(res.body.status, "ok");
+  assert.ok(!Number.isNaN(Date.parse(res.body.databaseTime)));
+});
 
 /* ---------- Read ---------- */
 
-test("GET /movies returns an array of all movies", async () => {
+test("GET /movies returns the seeded rows as a JSON array", async () => {
   const res = await request("GET", "/movies");
   assert.equal(res.status, 200);
   assert.ok(Array.isArray(res.body));
   assert.equal(res.body.length, 5);
+  assert.deepEqual(
+    res.body.map((movie) => movie.id),
+    [1, 2, 3, 4, 5],
+  );
 });
 
-test("GET /movies/1 returns the correct movie", async () => {
+test("GET /movies/1 returns the correct movie with year, not release_year", async () => {
   const res = await request("GET", "/movies/1");
   assert.equal(res.status, 200);
   assert.deepEqual(res.body, {
     id: 1,
     title: "Inception",
+    director: "Christopher Nolan",
     year: 2010,
-    genre: "Sci-Fi",
   });
 });
 
@@ -59,47 +126,42 @@ test("GET /movies/999 returns a consistent 404 error", async () => {
   assert.deepEqual(res.body, notFound);
 });
 
+test("an id that is not a positive whole number returns 400", async () => {
+  for (const id of ["abc", "0", "-1", "1.5", "99999999999"]) {
+    const res = await request("GET", `/movies/${id}`);
+    assert.equal(res.status, 400, `id ${id}`);
+    assert.equal(res.body.error.code, "INVALID_ID");
+  }
+});
+
 /* ---------- Query parameters ---------- */
 
-test("genre filter is case-insensitive", async () => {
-  const res = await request("GET", "/movies?genre=sci-fi");
-  assert.equal(res.status, 200);
-  assert.deepEqual(titles(res.body), [
-    "Inception",
-    "The Matrix",
-    "Interstellar",
-  ]);
-});
-
-test("minYear returns movies from that year onwards", async () => {
-  const res = await request("GET", "/movies?minYear=2010");
-  assert.equal(res.status, 200);
-  assert.deepEqual(titles(res.body), ["Inception", "Parasite", "Interstellar"]);
-});
-
-test("genre and minYear together apply both filters", async () => {
-  const res = await request("GET", "/movies?genre=Sci-Fi&minYear=2000");
+test("director filter is case-insensitive", async () => {
+  const res = await request("GET", "/movies?director=christopher%20nolan");
   assert.equal(res.status, 200);
   assert.deepEqual(titles(res.body), ["Inception", "Interstellar"]);
 });
 
-test("no matching movies returns 200 with an empty array", async () => {
-  const res = await request("GET", "/movies?genre=Western");
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.body, []);
+test("year filter returns the movies of that year", async () => {
+  const res = await request("GET", "/movies?year=1999");
+  assert.deepEqual(titles(res.body), ["The Matrix"]);
 });
 
-test("sort=year sorts from oldest to newest", async () => {
-  const res = await request("GET", "/movies?sort=year");
-  assert.equal(res.status, 200);
+test("minYear returns movies from that year onwards", async () => {
+  const res = await request("GET", "/movies?minYear=2010");
+  assert.deepEqual(titles(res.body), ["Inception", "Parasite", "Interstellar"]);
+});
+
+test("sortBy=year sorts from oldest to newest", async () => {
+  const res = await request("GET", "/movies?sortBy=year");
   assert.deepEqual(
     res.body.map((movie) => movie.year),
     [1999, 2001, 2010, 2014, 2019],
   );
 });
 
-test("sort=title sorts alphabetically", async () => {
-  const res = await request("GET", "/movies?sort=title");
+test("sortBy=title sorts alphabetically", async () => {
+  const res = await request("GET", "/movies?sortBy=title");
   assert.deepEqual(titles(res.body), [
     "Inception",
     "Interstellar",
@@ -112,56 +174,60 @@ test("sort=title sorts alphabetically", async () => {
 test("filter and sort can be combined", async () => {
   const res = await request(
     "GET",
-    "/movies?genre=Sci-Fi&minYear=2000&sort=year",
+    "/movies?director=Christopher%20Nolan&sortBy=title",
   );
   assert.deepEqual(titles(res.body), ["Inception", "Interstellar"]);
 });
 
-test("sorting does not change the order of the stored array", async () => {
-  await request("GET", "/movies?sort=title");
-  const res = await request("GET", "/movies");
-  assert.deepEqual(
-    res.body.map((movie) => movie.id),
-    [1, 2, 3, 4, 5],
-  );
+test("no matching movies returns 200 with an empty array", async () => {
+  const res = await request("GET", "/movies?director=Nobody");
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, []);
 });
 
-test("invalid minYear returns 400", async () => {
-  const res = await request("GET", "/movies?minYear=invalid");
+test("a filter value with SQL in it is treated as plain text", async () => {
+  const res = await request(
+    "GET",
+    `/movies?director=${encodeURIComponent("x' OR '1'='1")}`,
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, []);
+});
+
+test("invalid year and unsupported sortBy return 400", async () => {
+  const res = await request("GET", "/movies?year=abc&sortBy=rating");
   assert.equal(res.status, 400);
   assert.equal(res.body.error.code, "INVALID_QUERY");
   assert.deepEqual(res.body.error.details, [
-    "minYear must be a whole number, for example ?minYear=2000",
-  ]);
-});
-
-test("unsupported sort value returns 400", async () => {
-  const res = await request("GET", "/movies?sort=rating");
-  assert.equal(res.status, 400);
-  assert.deepEqual(res.body.error.details, [
-    "sort must be one of: year, title",
+    "year must be a whole number, for example ?year=2010",
+    "sortBy must be one of: id, year, title",
   ]);
 });
 
 /* ---------- Create ---------- */
 
-test("POST /movies creates a movie and the server creates the id", async () => {
+test("POST /movies creates a row and PostgreSQL generates the id", async () => {
   const res = await request("POST", "/movies", {
     id: 100, // ignored: the client does not choose the id
     title: "Arrival",
+    director: "Denis Villeneuve",
     year: 2016,
-    genre: "Sci-Fi",
   });
   assert.equal(res.status, 201);
   assert.deepEqual(res.body, {
     id: 6,
     title: "Arrival",
+    director: "Denis Villeneuve",
     year: 2016,
-    genre: "Sci-Fi",
   });
 
-  const list = await request("GET", "/movies");
-  assert.ok(titles(list.body).includes("Arrival"));
+  // The new movie is a real row in the table.
+  assert.deepEqual(await databaseRow(6), {
+    id: 6,
+    title: "Arrival",
+    director: "Denis Villeneuve",
+    release_year: 2016,
+  });
 });
 
 test("POST /movies with invalid data returns validation details", async () => {
@@ -176,20 +242,23 @@ test("POST /movies with invalid data returns validation details", async () => {
       message: "Movie data is invalid",
       details: [
         "title must be a non-empty string",
-        `year must be an integer between 1888 and ${new Date().getFullYear() + 5}`,
-        "genre is required",
+        "director is required",
+        `year must be an integer between 1888 and ${maximumYear}`,
       ],
     },
   });
 });
 
-test("POST /movies rejects a year in the far future", async () => {
+test("POST /movies rejects text longer than the VARCHAR(200) column", async () => {
   const res = await request("POST", "/movies", {
-    title: "Future Film",
-    year: new Date().getFullYear() + 6,
-    genre: "Sci-Fi",
+    title: "x".repeat(201),
+    director: "Someone",
+    year: 2000,
   });
   assert.equal(res.status, 400);
+  assert.deepEqual(res.body.error.details, [
+    "title must be at most 200 characters",
+  ]);
 });
 
 test("POST /movies with broken JSON returns 400", async () => {
@@ -203,35 +272,34 @@ test("POST /movies with broken JSON returns 400", async () => {
 test("PUT /movies/1 replaces all editable fields and keeps the id", async () => {
   const res = await request("PUT", "/movies/1", {
     title: "Inception: Updated Edition",
-    year: 2010,
-    genre: "Thriller",
+    director: "Christopher Nolan",
+    year: 2011,
   });
   assert.equal(res.status, 200);
   assert.deepEqual(res.body, {
     id: 1,
     title: "Inception: Updated Edition",
-    year: 2010,
-    genre: "Thriller",
+    director: "Christopher Nolan",
+    year: 2011,
   });
-  assert.deepEqual((await request("GET", "/movies/1")).body, res.body);
+  assert.equal((await databaseRow(1)).release_year, 2011);
 });
 
-test("PUT with a missing property is rejected", async () => {
+test("PUT with a missing property is rejected and nothing changes", async () => {
   const res = await request("PUT", "/movies/1", { title: "Inception" });
   assert.equal(res.status, 400);
   assert.deepEqual(res.body.error.details, [
+    "director is required",
     "year is required",
-    "genre is required",
   ]);
-  // nothing changed
-  assert.equal((await request("GET", "/movies/1")).body.genre, "Thriller");
+  assert.equal((await databaseRow(1)).title, "Inception: Updated Edition");
 });
 
 test("PUT on a missing movie returns 404", async () => {
   const res = await request("PUT", "/movies/999", {
     title: "Ghost",
+    director: "Jerry Zucker",
     year: 1990,
-    genre: "Drama",
   });
   assert.equal(res.status, 404);
   assert.deepEqual(res.body, notFound);
@@ -245,22 +313,49 @@ test("PATCH changes only the properties that are sent", async () => {
   assert.deepEqual(res.body, {
     id: 2,
     title: "The Matrix",
+    director: "The Wachowskis",
     year: 2000,
-    genre: "Sci-Fi",
   });
 });
 
-test("PATCH with an invalid value returns 400", async () => {
-  const res = await request("PATCH", "/movies/2", { genre: "" });
+test("PATCH can change several properties at once", async () => {
+  const res = await request("PATCH", "/movies/2", {
+    title: "The Matrix (1999)",
+    year: 1999,
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await databaseRow(2), {
+    id: 2,
+    title: "The Matrix (1999)",
+    director: "The Wachowskis",
+    release_year: 1999,
+  });
+});
+
+test("PATCH ignores property names that are not in the allow-list", async () => {
+  const res = await request("PATCH", "/movies/2", {
+    "title = 'hacked', id": 1,
+    director: "Lana and Lilly Wachowski",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.title, "The Matrix (1999)");
+  assert.equal(res.body.director, "Lana and Lilly Wachowski");
+});
+
+test("PATCH with an empty body returns 400", async () => {
+  const res = await request("PATCH", "/movies/2", {});
   assert.equal(res.status, 400);
   assert.deepEqual(res.body.error.details, [
-    "genre must be a non-empty string",
+    "send at least one of title, director or year",
   ]);
 });
 
-test("PATCH with no movie properties returns 400", async () => {
-  const res = await request("PATCH", "/movies/2", {});
+test("PATCH with an invalid value returns 400", async () => {
+  const res = await request("PATCH", "/movies/2", { director: "" });
   assert.equal(res.status, 400);
+  assert.deepEqual(res.body.error.details, [
+    "director must be a non-empty string",
+  ]);
 });
 
 test("PATCH on a missing movie returns 404", async () => {
@@ -270,10 +365,11 @@ test("PATCH on a missing movie returns 404", async () => {
 
 /* ---------- Delete ---------- */
 
-test("DELETE returns 204 with an empty body", async () => {
+test("DELETE returns 204 with an empty body and removes the row", async () => {
   const res = await request("DELETE", "/movies/6");
   assert.equal(res.status, 204);
   assert.equal(res.text, "");
+  assert.equal(await databaseRow(6), undefined);
 });
 
 test("deleting the same movie again returns 404", async () => {
@@ -283,16 +379,38 @@ test("deleting the same movie again returns 404", async () => {
   assert.equal((await request("GET", "/movies/6")).status, 404);
 });
 
-test("a deleted movie's id is not reused", async () => {
+test("a deleted movie's id is not reused by PostgreSQL", async () => {
   const res = await request("POST", "/movies", {
     title: "Alien",
+    director: "Ridley Scott",
     year: 1979,
-    genre: "Horror",
   });
   assert.equal(res.body.id, 7);
 });
 
-/* ---------- Fallback middleware ---------- */
+/* ---------- Error handling ---------- */
+
+test("a database error reaches the error middleware as a 500", async () => {
+  const originalQuery = pool.query;
+  const originalConsoleError = console.error;
+  pool.query = async () => {
+    throw new Error("simulated database failure");
+  };
+  console.error = () => {}; // keep the test output clean
+  try {
+    const res = await request("GET", "/movies");
+    assert.equal(res.status, 500);
+    assert.deepEqual(res.body, {
+      error: {
+        code: "INTERNAL_SERVER_ERROR",
+        message: "An unexpected server error occurred",
+      },
+    });
+  } finally {
+    pool.query = originalQuery;
+    console.error = originalConsoleError;
+  }
+});
 
 test("unknown routes return a JSON 404", async () => {
   const res = await request("GET", "/does-not-exist");

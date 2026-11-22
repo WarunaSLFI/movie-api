@@ -1,20 +1,41 @@
 {
   "info": {
-    "name": "Movie API (Week 2)",
-    "description": "Week 2 test cases for the Node.js + Express Movie API: complete CRUD, validation, query parameters and the fallback middleware. Run the folders in order (Collection Runner). Start the server with npm start first.",
+    "name": "Movie API (Week 4, PostgreSQL)",
+    "description": "Week 4 test cases for the Node.js + Express Movie API with a PostgreSQL database: database health, complete CRUD, validation, filtering and sorting, and the fallback middleware. Start the server with npm start first, then run the folders in order (Collection Runner). Check the rows in pgAdmin with SELECT * FROM movies ORDER BY id;",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
-  "variable": [
-    {
-      "key": "baseUrl",
-      "value": "http://localhost:3000"
-    },
-    {
-      "key": "newId",
-      "value": ""
-    }
-  ],
   "item": [
+    {
+      "name": "Database health",
+      "item": [
+        {
+          "name": "Check the database connection",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"Status is ok\", () => pm.expect(body.status).to.eql(\"ok\"));",
+                  "pm.test(\"The database time is returned\", () => pm.expect(Date.parse(body.databaseTime)).to.not.be.NaN);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health/database",
+              "host": ["{{baseUrl}}"],
+              "path": ["health", "database"]
+            }
+          }
+        }
+      ]
+    },
     {
       "name": "Read",
       "item": [
@@ -27,7 +48,9 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"An array is returned\", () => pm.expect(pm.response.json()).to.be.an(\"array\"));"
+                  "const movies = pm.response.json();",
+                  "pm.test(\"An array is returned\", () => pm.expect(movies).to.be.an(\"array\"));",
+                  "pm.test(\"Every movie has id, title, director and year\", () => movies.forEach((m) => pm.expect(m).to.have.all.keys(\"id\", \"title\", \"director\", \"year\")));"
                 ]
               }
             }
@@ -51,7 +74,8 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"Movie 1 is returned\", () => pm.expect(pm.response.json().id).to.eql(1));"
+                  "pm.test(\"Movie 1 is returned\", () => pm.expect(pm.response.json().id).to.eql(1));",
+                  "pm.test(\"year is used instead of release_year\", () => pm.expect(pm.response.json()).to.have.property(\"year\").and.not.have.property(\"release_year\"));"
                 ]
               }
             }
@@ -89,6 +113,30 @@
               "path": ["movies", "999"]
             }
           }
+        },
+        {
+          "name": "Get a movie with an invalid id",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Error code is INVALID_ID\", () => pm.expect(pm.response.json().error.code).to.eql(\"INVALID_ID\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/movies/abc",
+              "host": ["{{baseUrl}}"],
+              "path": ["movies", "abc"]
+            }
+          }
         }
       ]
     },
@@ -105,7 +153,8 @@
                 "exec": [
                   "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
                   "const movie = pm.response.json();",
-                  "pm.test(\"The server created an id\", () => pm.expect(movie.id).to.be.a(\"number\"));",
+                  "pm.test(\"PostgreSQL generated an id\", () => pm.expect(movie.id).to.be.a(\"number\"));",
+                  "pm.test(\"The created row is returned\", () => pm.expect(movie).to.include({ title: \"Arrival\", director: \"Denis Villeneuve\", year: 2016 }));",
                   "pm.collectionVariables.set(\"newId\", movie.id);"
                 ]
               }
@@ -126,7 +175,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"title\": \"Arrival\",\n  \"year\": 2016,\n  \"genre\": \"Sci-Fi\"\n}",
+              "raw": "{\n  \"title\": \"Arrival\",\n  \"director\": \"Denis Villeneuve\",\n  \"year\": 2016\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -226,7 +275,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"All editable fields are replaced\", () => pm.expect(pm.response.json()).to.eql({ id: 1, title: \"Inception: Updated Edition\", year: 2010, genre: \"Sci-Fi\" }));"
+                  "pm.test(\"All editable fields are replaced\", () => pm.expect(pm.response.json()).to.eql({ id: 1, title: \"Inception: Updated Edition\", director: \"Christopher Nolan\", year: 2010 }));"
                 ]
               }
             }
@@ -246,7 +295,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"title\": \"Inception: Updated Edition\",\n  \"year\": 2010,\n  \"genre\": \"Sci-Fi\"\n}",
+              "raw": "{\n  \"title\": \"Inception: Updated Edition\",\n  \"director\": \"Christopher Nolan\",\n  \"year\": 2010\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -256,7 +305,7 @@
           }
         },
         {
-          "name": "PUT with a missing property",
+          "name": "PUT with missing properties",
           "event": [
             {
               "listen": "test",
@@ -322,7 +371,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"title\": \"Ghost\",\n  \"year\": 1990,\n  \"genre\": \"Drama\"\n}",
+              "raw": "{\n  \"title\": \"Ghost\",\n  \"director\": \"Jerry Zucker\",\n  \"year\": 1990\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -337,7 +386,7 @@
       "name": "Update (PATCH)",
       "item": [
         {
-          "name": "Partially update a movie",
+          "name": "Partially update one field",
           "event": [
             {
               "listen": "test",
@@ -345,7 +394,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"Only year changes\", () => pm.expect(pm.response.json()).to.eql({ id: 2, title: \"The Matrix\", year: 2000, genre: \"Sci-Fi\" }));"
+                  "pm.test(\"Only year changes\", () => pm.expect(pm.response.json()).to.eql({ id: 2, title: \"The Matrix\", director: \"The Wachowskis\", year: 2000 }));"
                 ]
               }
             }
@@ -375,7 +424,7 @@
           }
         },
         {
-          "name": "PATCH with an invalid value",
+          "name": "PATCH with an empty body",
           "event": [
             {
               "listen": "test",
@@ -403,7 +452,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"genre\": \"\"\n}",
+              "raw": "{}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -506,10 +555,10 @@
       ]
     },
     {
-      "name": "Query parameters",
+      "name": "Filter and sort",
       "item": [
         {
-          "name": "Filter by genre (case-insensitive)",
+          "name": "Filter by director (case-insensitive)",
           "event": [
             {
               "listen": "test",
@@ -517,7 +566,9 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"Only Sci-Fi movies\", () => pm.response.json().forEach((m) => pm.expect(m.genre).to.eql(\"Sci-Fi\")));"
+                  "const movies = pm.response.json();",
+                  "pm.test(\"Movies are found\", () => pm.expect(movies).to.not.be.empty);",
+                  "pm.test(\"Only Christopher Nolan movies\", () => movies.forEach((m) => pm.expect(m.director).to.eql(\"Christopher Nolan\")));"
                 ]
               }
             }
@@ -526,20 +577,20 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/movies?genre=sci-fi",
+              "raw": "{{baseUrl}}/movies?director=christopher nolan",
               "host": ["{{baseUrl}}"],
               "path": ["movies"],
               "query": [
                 {
-                  "key": "genre",
-                  "value": "sci-fi"
+                  "key": "director",
+                  "value": "christopher nolan"
                 }
               ]
             }
           }
         },
         {
-          "name": "Filter by genre and year",
+          "name": "Filter by year",
           "event": [
             {
               "listen": "test",
@@ -547,7 +598,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"Only Sci-Fi movies from 2000 onwards\", () => pm.response.json().forEach((m) => { pm.expect(m.genre).to.eql(\"Sci-Fi\"); pm.expect(m.year).to.be.at.least(2000); }));"
+                  "pm.test(\"Only movies from 2019\", () => pm.response.json().forEach((m) => pm.expect(m.year).to.eql(2019)));"
                 ]
               }
             }
@@ -556,24 +607,20 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/movies?genre=Sci-Fi&minYear=2000",
+              "raw": "{{baseUrl}}/movies?year=2019",
               "host": ["{{baseUrl}}"],
               "path": ["movies"],
               "query": [
                 {
-                  "key": "genre",
-                  "value": "Sci-Fi"
-                },
-                {
-                  "key": "minYear",
-                  "value": "2000"
+                  "key": "year",
+                  "value": "2019"
                 }
               ]
             }
           }
         },
         {
-          "name": "Filter and sort by year",
+          "name": "Sort by year",
           "event": [
             {
               "listen": "test",
@@ -591,20 +638,12 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/movies?genre=Sci-Fi&minYear=2000&sort=year",
+              "raw": "{{baseUrl}}/movies?sortBy=year",
               "host": ["{{baseUrl}}"],
               "path": ["movies"],
               "query": [
                 {
-                  "key": "genre",
-                  "value": "Sci-Fi"
-                },
-                {
-                  "key": "minYear",
-                  "value": "2000"
-                },
-                {
-                  "key": "sort",
+                  "key": "sortBy",
                   "value": "year"
                 }
               ]
@@ -630,13 +669,49 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/movies?sort=title",
+              "raw": "{{baseUrl}}/movies?sortBy=title",
               "host": ["{{baseUrl}}"],
               "path": ["movies"],
               "query": [
                 {
-                  "key": "sort",
+                  "key": "sortBy",
                   "value": "title"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Filter and sort together",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const years = pm.response.json().map((m) => m.year);",
+                  "pm.test(\"Only movies from 2001 onwards\", () => years.forEach((y) => pm.expect(y).to.be.at.least(2001)));",
+                  "pm.test(\"Sorted from oldest to newest\", () => pm.expect(years).to.eql([...years].sort((a, b) => a - b)));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/movies?minYear=2001&sortBy=year",
+              "host": ["{{baseUrl}}"],
+              "path": ["movies"],
+              "query": [
+                {
+                  "key": "minYear",
+                  "value": "2001"
+                },
+                {
+                  "key": "sortBy",
+                  "value": "year"
                 }
               ]
             }
@@ -660,20 +735,20 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/movies?genre=Western",
+              "raw": "{{baseUrl}}/movies?director=Nobody",
               "host": ["{{baseUrl}}"],
               "path": ["movies"],
               "query": [
                 {
-                  "key": "genre",
-                  "value": "Western"
+                  "key": "director",
+                  "value": "Nobody"
                 }
               ]
             }
           }
         },
         {
-          "name": "Use an invalid minYear",
+          "name": "Unsupported sortBy value",
           "event": [
             {
               "listen": "test",
@@ -690,42 +765,12 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/movies?minYear=invalid",
+              "raw": "{{baseUrl}}/movies?sortBy=rating",
               "host": ["{{baseUrl}}"],
               "path": ["movies"],
               "query": [
                 {
-                  "key": "minYear",
-                  "value": "invalid"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "name": "Use an unsupported sort value",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
-                  "pm.test(\"Error code is INVALID_QUERY\", () => pm.expect(pm.response.json().error.code).to.eql(\"INVALID_QUERY\"));"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/movies?sort=rating",
-              "host": ["{{baseUrl}}"],
-              "path": ["movies"],
-              "query": [
-                {
-                  "key": "sort",
+                  "key": "sortBy",
                   "value": "rating"
                 }
               ]
@@ -762,6 +807,16 @@
           }
         }
       ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3001"
+    },
+    {
+      "key": "newId",
+      "value": ""
     }
   ]
 }

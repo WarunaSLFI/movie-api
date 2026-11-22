@@ -1,68 +1,116 @@
 # Movie API
 
-A REST API for managing a movie collection, built with **Node.js** and **Express 5** for Backend Development (TAMK).
+A REST API for managing a movie collection, built with **Node.js**, **Express 5** and **PostgreSQL** for Backend Development (TAMK).
 
 - **Week 1:** first endpoints (`GET`, `POST`), in-memory data, REST Client and Postman tests.
 - **Week 2:** complete CRUD (`PUT`, `PATCH`, `DELETE`), input validation with consistent JSON errors, query parameters for filtering and sorting, Morgan request logging, fallback and error-handling middleware, systematic tests.
 - **Week 3:** the same API ported to **Python FastAPI** with Pydantic models and Swagger UI, in [`fastapi-movies/`](fastapi-movies/README.md).
+- **Week 4:** the in-memory array is replaced with a **PostgreSQL** database. Express connects with `node-postgres` (`pg`), every endpoint runs parameterized SQL, and the data survives restarts of the server.
 
-The movie data is stored **in memory** (a JavaScript array). A database is added later in the course.
+## Requirements
 
-## Run it
+- Node.js 20 or newer
+- PostgreSQL (local, port 5432) and pgAdmin 4
 
-Requires Node.js 20 or newer.
+## Set up the database
+
+1. In pgAdmin, create a database called `backend_course`.
+2. Open the Query Tool for `backend_course` and run [`database.sql`](database.sql). It creates the `movies` table and inserts five movies. Run it again at any time to get back to the starting data.
+
+## Configure and run
+
+Copy `.env.example` to `.env` and write your own PostgreSQL password in it:
+
+```
+PORT=3001
+PGHOST=localhost
+PGPORT=5432
+PGDATABASE=backend_course
+PGUSER=postgres
+PGPASSWORD=your_postgres_password
+```
+
+`.env` is in `.gitignore`, so the password never goes to Git.
 
 ```bash
 npm install
 npm start
 ```
 
-The API runs at <http://localhost:3000/movies>.
+The API runs at <http://localhost:3001/movies>. `GET /health/database` checks that SQL can be run.
 
-During development, `npm run dev` restarts the server automatically (nodemon) when `app.js` changes.
+During development, `npm run dev` restarts the server automatically (nodemon) when `app.js`, `db.js` or `.env` changes.
 
-## Movie data
+## Database
 
-```json
-{ "id": 1, "title": "Inception", "year": 2010, "genre": "Sci-Fi" }
+```sql
+CREATE TABLE movies (
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    title VARCHAR(200) NOT NULL,
+    director VARCHAR(200) NOT NULL,
+    release_year INTEGER NOT NULL CHECK (release_year >= 1888)
+);
 ```
 
-The server creates the `id`. The client sends `title`, `year` and `genre`.
+PostgreSQL creates the `id`. The column is called `release_year`, but the API keeps the JSON property name `year` with `release_year AS year` in every query:
+
+```json
+{ "id": 1, "title": "Inception", "director": "Christopher Nolan", "year": 2010 }
+```
+
+The client sends `title`, `director` and `year`.
 
 ## Endpoints
 
-| Method | Path          | What it does                  | Success          | Errors    |
-| ------ | ------------- | ----------------------------- | ---------------- | --------- |
-| GET    | `/movies`     | List movies (filter and sort) | `200 OK`         | 400       |
-| GET    | `/movies/:id` | Get one movie                 | `200 OK`         | 404       |
-| POST   | `/movies`     | Create a movie                | `201 Created`    | 400       |
-| PUT    | `/movies/:id` | Replace a whole movie         | `200 OK`         | 400 · 404 |
-| PATCH  | `/movies/:id` | Change some properties        | `200 OK`         | 400 · 404 |
-| DELETE | `/movies/:id` | Delete a movie                | `204 No Content` | 404       |
+| Method | Path               | What it does                  | Success          | Errors    |
+| ------ | ------------------ | ----------------------------- | ---------------- | --------- |
+| GET    | `/health/database` | Check the database connection | `200 OK`         | 500       |
+| GET    | `/movies`          | List movies (filter and sort) | `200 OK`         | 400       |
+| GET    | `/movies/:id`      | Get one movie                 | `200 OK`         | 400 · 404 |
+| POST   | `/movies`          | Create a movie                | `201 Created`    | 400       |
+| PUT    | `/movies/:id`      | Replace a whole movie         | `200 OK`         | 400 · 404 |
+| PATCH  | `/movies/:id`      | Change some properties        | `200 OK`         | 400 · 404 |
+| DELETE | `/movies/:id`      | Delete a movie                | `204 No Content` | 400 · 404 |
+
+An `:id` that is not a positive whole number gives `400 INVALID_ID` before any SQL is run.
+
+### SQL used by each endpoint
+
+| Endpoint             | SQL                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------- |
+| `GET /movies`        | `SELECT ... FROM movies [WHERE ...] ORDER BY ...`                                            |
+| `GET /movies/:id`    | `SELECT ... FROM movies WHERE id = $1`                                                       |
+| `POST /movies`       | `INSERT INTO movies (...) VALUES ($1, $2, $3) RETURNING ...`                                 |
+| `PUT /movies/:id`    | `UPDATE movies SET title = $1, director = $2, release_year = $3 WHERE id = $4 RETURNING ...` |
+| `PATCH /movies/:id`  | `UPDATE movies SET <only the sent columns> WHERE id = $n RETURNING ...`                      |
+| `DELETE /movies/:id` | `DELETE FROM movies WHERE id = $1 RETURNING id`                                              |
+
+All values from the request are sent as `$1, $2, ...` parameters, never joined into the SQL text. Column names in `PATCH` and `ORDER BY` come only from server-defined allow-lists.
 
 ### PUT and PATCH
 
-- `PUT` replaces the movie. `title`, `year` and `genre` are all required; only the `id` is kept.
-- `PATCH` changes only the properties in the request body. Everything else stays the same. At least one of the three properties must be sent.
+- `PUT` replaces the movie. `title`, `director` and `year` are all required; only the `id` is kept.
+- `PATCH` changes only the properties in the request body. An empty body gives `400`.
 
 ### Query parameters for `GET /movies`
 
-| Parameter | Example                                | Effect                                            |
-| --------- | -------------------------------------- | ------------------------------------------------- |
-| `genre`   | `?genre=Sci-Fi`                        | Only movies of this genre (case-insensitive)      |
-| `minYear` | `?minYear=2000`                        | Only movies from this year onwards                |
-| `sort`    | `?sort=year`                           | `year` = oldest to newest, `title` = alphabetical |
-| combined  | `?genre=Sci-Fi&minYear=2000&sort=year` | All filters apply, then the sort                  |
+| Parameter  | Example                       | Effect                                          |
+| ---------- | ----------------------------- | ----------------------------------------------- |
+| `director` | `?director=christopher nolan` | Only movies by this director (case-insensitive) |
+| `year`     | `?year=2019`                  | Only movies released in this year               |
+| `minYear`  | `?minYear=2001`               | Only movies from this year onwards              |
+| `sortBy`   | `?sortBy=year`                | `id` (default), `year` or `title`               |
+| combined   | `?minYear=2001&sortBy=year`   | All filters apply, then the sort                |
 
-All parameters are optional. No matches gives `200 OK` with `[]`. An invalid `minYear` or an unsupported `sort` value gives `400`. Sorting works on a copy, so the stored array keeps its order.
+No matches gives `200 OK` with `[]`. An invalid `year`/`minYear` or an unsupported `sortBy` gives `400 INVALID_QUERY`.
 
 ### Validation rules
 
-| Property | Rule                                                |
-| -------- | --------------------------------------------------- |
-| `title`  | A non-empty string                                  |
-| `year`   | An integer between 1888 and the current year plus 5 |
-| `genre`  | A non-empty string                                  |
+| Property   | Rule                                                |
+| ---------- | --------------------------------------------------- |
+| `title`    | A non-empty string, at most 200 characters          |
+| `director` | A non-empty string, at most 200 characters          |
+| `year`     | An integer between 1888 and the current year plus 5 |
 
 Properties that are not part of the movie (for example an `id` in the body) are ignored.
 
@@ -75,48 +123,34 @@ Every error has the same JSON shape:
   "error": {
     "code": "VALIDATION_ERROR",
     "message": "Movie data is invalid",
-    "details": [
-      "title is required",
-      "year must be an integer between 1888 and 2031"
-    ]
+    "details": ["director is required", "year is required"]
   }
 }
 ```
 
-| Code                    | Status | When                               |
-| ----------------------- | ------ | ---------------------------------- |
-| `VALIDATION_ERROR`      | 400    | Movie data in the body is invalid  |
-| `INVALID_QUERY`         | 400    | A query parameter is invalid       |
-| `INVALID_JSON`          | 400    | The request body is not valid JSON |
-| `MOVIE_NOT_FOUND`       | 404    | No movie with that id              |
-| `ROUTE_NOT_FOUND`       | 404    | No such route                      |
-| `INTERNAL_SERVER_ERROR` | 500    | Unexpected error on the server     |
+| Code                    | Status | When                                       |
+| ----------------------- | ------ | ------------------------------------------ |
+| `VALIDATION_ERROR`      | 400    | Movie data in the body is invalid          |
+| `INVALID_QUERY`         | 400    | A query parameter is invalid               |
+| `INVALID_ID`            | 400    | The id in the URL is not a positive number |
+| `INVALID_JSON`          | 400    | The request body is not valid JSON         |
+| `MOVIE_NOT_FOUND`       | 404    | No movie with that id                      |
+| `ROUTE_NOT_FOUND`       | 404    | No such route                              |
+| `INTERNAL_SERVER_ERROR` | 500    | A database or other server error           |
 
-## Middleware
-
-```
-Client → morgan → express.json() → route (→ requireValidMovie) → handler → response
-                                      ↓ no route matched
-                                  unknownRouteHandler (404)
-                    any error → errorHandler (400 for broken JSON, otherwise 500)
-```
-
-- **Morgan** (`dev` format) logs every request, for example `GET /movies 200 1.029 ms - 120`. It is registered before `express.json()` so it also logs requests whose JSON body is broken.
-- **simpleLogger** is the hand-written logger from Task 4.2. It is off by default; `node app.js --simple-logger` switches it on next to Morgan for comparison.
-- **requireValidMovie** runs the validation on `POST`, `PUT` and `PATCH` before the route handler.
-- **unknownRouteHandler** and **errorHandler** come after all routes.
+Database errors are passed to the error-handling middleware with `next(error)`. The details are logged on the server; the client only gets the general 500 message.
 
 ## Testing
 
-- **REST Client** (VS Code): open `requests.http` and click _Send Request_ above any request. Send "Create a valid movie" before the two DELETE requests. The file can be repeated without restarting the server.
-- **Postman**: import `postman/movie-api.postman_collection.json` and run it with the Collection Runner. Every request has tests for the status code and the response body.
-- **Automated tests**: `npm test` runs 28 tests with Node's built-in test runner.
+- **REST Client** (VS Code): open `requests.http` and click _Send Request_ above any request. Send "Create a valid movie" before the two DELETE requests. Check the rows in pgAdmin with `SELECT * FROM movies ORDER BY id;`.
+- **Postman**: import `postman/movie-api.postman_collection.json` and run it with the Collection Runner (24 requests, 55 checks).
+- **Automated tests**: `npm test` runs 32 tests with Node's built-in test runner. They use a separate database, `backend_course_test` (created automatically), and run `database.sql` there first, so the data in `backend_course` is never touched.
 
 ## Scripts
 
 | Script                 | What it does                            |
 | ---------------------- | --------------------------------------- |
-| `npm start`            | Start the server on port 3000           |
+| `npm start`            | Start the server on port 3001           |
 | `npm run dev`          | Start with nodemon (auto restart)       |
 | `npm test`             | Run the automated API tests             |
 | `npm run lint`         | Check the code with ESLint              |
@@ -127,7 +161,10 @@ Client → morgan → express.json() → route (→ requireValidMovie) → handl
 
 ```
 movie-api/
-├── app.js               Express app: data, validation, middleware, routes, error handling
+├── app.js               Express app: validation, middleware, SQL routes, error handling
+├── db.js                PostgreSQL connection pool (node-postgres)
+├── database.sql         Creates and seeds the movies table
+├── .env.example         Example settings (copy to .env)
 ├── requests.http        REST Client requests
 ├── postman/             Postman collection
 ├── test/                Automated tests (node:test)
@@ -136,6 +173,6 @@ movie-api/
 └── fastapi-movies/      Week 3: the same API with Python FastAPI
 ```
 
-## Why the data disappears
+## Why the data now survives a restart
 
-`let movies = [...]` lives in the memory of the running Node.js process. When the process stops, the operating system frees that memory. The next `node app.js` starts from the hard-coded movies again, so everything added, changed or deleted is lost.
+Until Week 3 the movies were a JavaScript array in the memory of the Node.js process, so every change was lost when the process stopped. Now the Express process only sends SQL to PostgreSQL, a separate server process that stores the rows on disk. Stopping and starting Express does not touch that data.

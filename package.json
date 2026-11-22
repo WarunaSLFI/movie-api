@@ -1,7 +1,7 @@
 {
   "name": "movie-api",
   "version": "1.0.0",
-  "description": "Movie REST API with Node.js and Express (Backend Development, Weeks 1-2)",
+  "description": "Movie REST API with Node.js, Express and PostgreSQL (Backend Development)",
   "main": "app.js",
   "scripts": {
     "start": "node app.js",
@@ -15,8 +15,10 @@
   "author": "Waruna Bandara Rathnamalala",
   "license": "ISC",
   "dependencies": {
+    "dotenv": "^18.0.10",
     "express": "^5.3.0",
-    "morgan": "^1.12.1"
+    "morgan": "^1.12.1",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -31,7 +33,9 @@
   },
   "nodemonConfig": {
     "watch": [
-      "app.js"
+      "app.js",
+      "db.js",
+      ".env"
     ],
     "ext": "js,json"
   }
