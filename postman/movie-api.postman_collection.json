@@ -1,7 +1,7 @@
 {
   "info": {
-    "name": "Movie API (Week 4, PostgreSQL)",
-    "description": "Week 4 test cases for the Node.js + Express Movie API with a PostgreSQL database: database health, complete CRUD, validation, filtering and sorting, and the fallback middleware. Start the server with npm start first, then run the folders in order (Collection Runner). Check the rows in pgAdmin with SELECT * FROM movies ORDER BY id;",
+    "name": "Movie API (Week 5, modular + Joi validation)",
+    "description": "Test cases for the modular Node.js + Express + PostgreSQL Movie API. Weeks 1-4 folders are regression tests: the public API must work the same after the Week 5 refactor. The folder \"Week 5 - Joi validation\" contains the negative validation tests: missing required field, wrong data type, unknown property, incomplete PUT and empty PATCH. Start the server with npm start first, then run the folders in order (Collection Runner). Check the rows in pgAdmin with SELECT * FROM movies ORDER BY id;",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -155,6 +155,7 @@
                   "const movie = pm.response.json();",
                   "pm.test(\"PostgreSQL generated an id\", () => pm.expect(movie.id).to.be.a(\"number\"));",
                   "pm.test(\"The created row is returned\", () => pm.expect(movie).to.include({ title: \"Arrival\", director: \"Denis Villeneuve\", year: 2016 }));",
+                  "pm.test(\"Location header points to the new movie\", () => pm.expect(pm.response.headers.get(\"Location\")).to.eql(`/movies/${movie.id}`));",
                   "pm.collectionVariables.set(\"newId\", movie.id);"
                 ]
               }
@@ -774,6 +775,322 @@
                   "value": "rating"
                 }
               ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Week 5 - Joi validation",
+      "item": [
+        {
+          "name": "Missing required POST field",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Error code is VALIDATION_ERROR\", () => pm.expect(pm.response.json().error.code).to.eql(\"VALIDATION_ERROR\"));",
+                  "pm.test(\"Joi explains every problem\", () => pm.expect(pm.response.json().error.details).to.eql([\"director is required\"]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/movies",
+              "host": ["{{baseUrl}}"],
+              "path": ["movies"]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Dune\",\n  \"year\": 2021\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Wrong data type",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Error code is VALIDATION_ERROR\", () => pm.expect(pm.response.json().error.code).to.eql(\"VALIDATION_ERROR\"));",
+                  "pm.test(\"Joi explains every problem\", () => pm.expect(pm.response.json().error.details).to.eql([\"title must be a string\", \"year must be a number\"]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/movies",
+              "host": ["{{baseUrl}}"],
+              "path": ["movies"]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": 123,\n  \"director\": \"Denis Villeneuve\",\n  \"year\": \"2021\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Unknown property",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Error code is VALIDATION_ERROR\", () => pm.expect(pm.response.json().error.code).to.eql(\"VALIDATION_ERROR\"));",
+                  "pm.test(\"Joi explains every problem\", () => pm.expect(pm.response.json().error.details).to.eql([\"rating is not allowed\"]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/movies",
+              "host": ["{{baseUrl}}"],
+              "path": ["movies"]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Dune\",\n  \"director\": \"Denis Villeneuve\",\n  \"year\": 2021,\n  \"rating\": 5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Year after current year + 5",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Error code is VALIDATION_ERROR\", () => pm.expect(pm.response.json().error.code).to.eql(\"VALIDATION_ERROR\"));",
+                  "pm.test(\"Maximum year is explained\", () => pm.expect(pm.response.json().error.details[0]).to.match(/^year must be less than or equal to \\d{4}$/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/movies",
+              "host": ["{{baseUrl}}"],
+              "path": ["movies"]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Far Future\",\n  \"director\": \"Nobody\",\n  \"year\": 2099\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Incomplete PUT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Error code is VALIDATION_ERROR\", () => pm.expect(pm.response.json().error.code).to.eql(\"VALIDATION_ERROR\"));",
+                  "pm.test(\"Joi explains every problem\", () => pm.expect(pm.response.json().error.details).to.eql([\"director is required\", \"year is required\"]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/movies/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["movies", "1"]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Inception\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PATCH with an unknown property",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Error code is VALIDATION_ERROR\", () => pm.expect(pm.response.json().error.code).to.eql(\"VALIDATION_ERROR\"));",
+                  "pm.test(\"Joi explains every problem\", () => pm.expect(pm.response.json().error.details).to.eql([\"id is not allowed\"]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/movies/2",
+              "host": ["{{baseUrl}}"],
+              "path": ["movies", "2"]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": 99\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Empty PATCH",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Error code is VALIDATION_ERROR\", () => pm.expect(pm.response.json().error.code).to.eql(\"VALIDATION_ERROR\"));",
+                  "pm.test(\"Joi explains every problem\", () => pm.expect(pm.response.json().error.details).to.eql([\"send at least one of title, director or year\"]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/movies/2",
+              "host": ["{{baseUrl}}"],
+              "path": ["movies", "2"]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Valid PATCH with one field (text is trimmed)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Joi trimmed the title before it was stored\", () => pm.expect(pm.response.json().title).to.eql(\"The Matrix\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/movies/2",
+              "host": ["{{baseUrl}}"],
+              "path": ["movies", "2"]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"  The Matrix  \"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           }
         }

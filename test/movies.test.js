@@ -72,7 +72,12 @@ async function request(method, urlPath, body) {
   }
   const res = await fetch(baseUrl + urlPath, init);
   const text = await res.text();
-  return { status: res.status, text, body: text ? JSON.parse(text) : null };
+  return {
+    status: res.status,
+    headers: res.headers,
+    text,
+    body: text ? JSON.parse(text) : null,
+  };
 }
 
 // Reads a row straight from PostgreSQL, without the API.
@@ -199,8 +204,8 @@ test("invalid year and unsupported sortBy return 400", async () => {
   assert.equal(res.status, 400);
   assert.equal(res.body.error.code, "INVALID_QUERY");
   assert.deepEqual(res.body.error.details, [
-    "year must be a whole number, for example ?year=2010",
-    "sortBy must be one of: id, year, title",
+    "year must be a number",
+    "sortBy must be one of [id, year, title]",
   ]);
 });
 
@@ -208,12 +213,12 @@ test("invalid year and unsupported sortBy return 400", async () => {
 
 test("POST /movies creates a row and PostgreSQL generates the id", async () => {
   const res = await request("POST", "/movies", {
-    id: 100, // ignored: the client does not choose the id
-    title: "Arrival",
+    title: "  Arrival  ", // Joi trims the text before it is stored
     director: "Denis Villeneuve",
     year: 2016,
   });
   assert.equal(res.status, 201);
+  assert.equal(res.headers.get("location"), "/movies/6");
   assert.deepEqual(res.body, {
     id: 6,
     title: "Arrival",
@@ -230,7 +235,7 @@ test("POST /movies creates a row and PostgreSQL generates the id", async () => {
   });
 });
 
-test("POST /movies with invalid data returns validation details", async () => {
+test("POST /movies with invalid data returns all validation details", async () => {
   const res = await request("POST", "/movies", {
     title: "",
     year: "not a number",
@@ -241,24 +246,130 @@ test("POST /movies with invalid data returns validation details", async () => {
       code: "VALIDATION_ERROR",
       message: "Movie data is invalid",
       details: [
-        "title must be a non-empty string",
+        "title is not allowed to be empty",
         "director is required",
-        `year must be an integer between 1888 and ${maximumYear}`,
+        "year must be a number",
       ],
     },
   });
 });
 
-test("POST /movies rejects text longer than the VARCHAR(200) column", async () => {
+test("POST /movies with a missing required field returns 400", async () => {
   const res = await request("POST", "/movies", {
-    title: "x".repeat(201),
-    director: "Someone",
+    title: "Dune",
+    year: 2021,
+  });
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body.error.details, ["director is required"]);
+});
+
+test("POST /movies with wrong data types returns 400", async () => {
+  const res = await request("POST", "/movies", {
+    title: 123,
+    director: "Denis Villeneuve",
+    year: "2021", // a string, not a number
+  });
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body.error.details, [
+    "title must be a string",
+    "year must be a number",
+  ]);
+});
+
+test("POST /movies with an unknown property returns 400", async () => {
+  const res = await request("POST", "/movies", {
+    id: 100, // the client cannot choose the id
+    title: "Dune",
+    director: "Denis Villeneuve",
+    year: 2021,
+    rating: 5,
+  });
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body.error.details, [
+    "id is not allowed",
+    "rating is not allowed",
+  ]);
+});
+
+test("POST /movies checks the year limits 1888 and current year + 5", async () => {
+  const tooOld = await request("POST", "/movies", {
+    title: "Older than film",
+    director: "Nobody",
+    year: 1887,
+  });
+  assert.equal(tooOld.status, 400);
+  assert.deepEqual(tooOld.body.error.details, [
+    "year must be greater than or equal to 1888",
+  ]);
+
+  const tooNew = await request("POST", "/movies", {
+    title: "Far future",
+    director: "Nobody",
+    year: maximumYear + 1,
+  });
+  assert.equal(tooNew.status, 400);
+  assert.deepEqual(tooNew.body.error.details, [
+    `year must be less than or equal to ${maximumYear}`,
+  ]);
+
+  const decimal = await request("POST", "/movies", {
+    title: "Half a year",
+    director: "Nobody",
+    year: 2000.5,
+  });
+  assert.equal(decimal.status, 400);
+  assert.deepEqual(decimal.body.error.details, ["year must be an integer"]);
+});
+
+test("POST /movies rejects text longer than 255 characters", async () => {
+  const res = await request("POST", "/movies", {
+    title: "x".repeat(256),
+    director: "   ", // only spaces: empty after trimming
     year: 2000,
   });
   assert.equal(res.status, 400);
   assert.deepEqual(res.body.error.details, [
-    "title must be at most 200 characters",
+    "title length must be less than or equal to 255 characters long",
+    "director is not allowed to be empty",
   ]);
+});
+
+test("POST /movies with a body that is not a JSON object returns 400", async () => {
+  const res = await request("POST", "/movies", ["Arrival"]);
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body.error.details, [
+    "request body must be a JSON object",
+  ]);
+});
+
+test("POST /movies without a body returns the required-field errors", async () => {
+  const res = await fetch(`${baseUrl}/movies`, { method: "POST" });
+  assert.equal(res.status, 400);
+  assert.deepEqual((await res.json()).error.details, [
+    "title is required",
+    "director is required",
+    "year is required",
+  ]);
+});
+
+test("invalid data never reaches the Controller or the database", async () => {
+  // If validation ran after the Controller, the broken pool.query below
+  // would turn these requests into 500 errors.
+  const originalQuery = pool.query;
+  pool.query = async () => {
+    throw new Error("the database must not be called");
+  };
+  try {
+    const invalidBody = await request("POST", "/movies", { title: "" });
+    assert.equal(invalidBody.status, 400);
+    assert.equal(invalidBody.body.error.code, "VALIDATION_ERROR");
+
+    const invalidId = await request("PUT", "/movies/abc", { title: "" });
+    assert.equal(invalidId.status, 400);
+    assert.equal(invalidId.body.error.code, "INVALID_ID"); // id is checked first
+  } finally {
+    pool.query = originalQuery;
+  }
 });
 
 test("POST /movies with broken JSON returns 400", async () => {
@@ -283,6 +394,17 @@ test("PUT /movies/1 replaces all editable fields and keeps the id", async () => 
     year: 2011,
   });
   assert.equal((await databaseRow(1)).release_year, 2011);
+});
+
+test("PUT with an unknown property is rejected", async () => {
+  const res = await request("PUT", "/movies/1", {
+    title: "Inception",
+    director: "Christopher Nolan",
+    year: 2010,
+    genre: "Sci-Fi",
+  });
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body.error.details, ["genre is not allowed"]);
 });
 
 test("PUT with a missing property is rejected and nothing changes", async () => {
@@ -332,14 +454,32 @@ test("PATCH can change several properties at once", async () => {
   });
 });
 
-test("PATCH ignores property names that are not in the allow-list", async () => {
+test("PATCH with an unknown property is rejected and nothing changes", async () => {
   const res = await request("PATCH", "/movies/2", {
     "title = 'hacked', id": 1,
     director: "Lana and Lilly Wachowski",
   });
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body.error.details, [
+    "title = 'hacked', id is not allowed",
+  ]);
+  assert.deepEqual(await databaseRow(2), {
+    id: 2,
+    title: "The Matrix (1999)",
+    director: "The Wachowskis",
+    release_year: 1999,
+  });
+});
+
+test("PATCH trims text and accepts the 255-character limit", async () => {
+  const longTitle = "x".repeat(255);
+  const res = await request("PATCH", "/movies/5", { title: ` ${longTitle} ` });
   assert.equal(res.status, 200);
-  assert.equal(res.body.title, "The Matrix (1999)");
-  assert.equal(res.body.director, "Lana and Lilly Wachowski");
+  assert.equal(res.body.title, longTitle);
+  assert.equal((await databaseRow(5)).title, longTitle);
+
+  // Put the original title back for the tests below.
+  await request("PATCH", "/movies/5", { title: "Spirited Away" });
 });
 
 test("PATCH with an empty body returns 400", async () => {
@@ -354,7 +494,7 @@ test("PATCH with an invalid value returns 400", async () => {
   const res = await request("PATCH", "/movies/2", { director: "" });
   assert.equal(res.status, 400);
   assert.deepEqual(res.body.error.details, [
-    "director must be a non-empty string",
+    "director is not allowed to be empty",
   ]);
 });
 

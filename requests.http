@@ -1,14 +1,16 @@
-# Movie API — REST Client requests (Week 4: PostgreSQL)
+# Movie API — REST Client requests (Week 5: modular structure + Joi validation)
 # Start the server first: npm start
 # Click "Send Request" above a request, or press Ctrl+Alt+R (Cmd+Alt+R on macOS).
 #
-# Every change is stored in the PostgreSQL table "movies". Check the rows in
-# the pgAdmin Query Tool after POST, PUT, PATCH and DELETE:
-#   SELECT * FROM movies ORDER BY id;
-# Run database.sql again to go back to the five starting movies.
+# Request pipeline of every /movies route (routes/movies.js):
+#   Router -> validateMovieId -> validateMovie(Joi schema) -> Controller -> Model -> PostgreSQL
+# A 400 from validateMovieId or validateMovie is sent before the Controller
+# runs, so invalid requests never reach the SQL.
 #
-# Send "Create a valid movie" before the two DELETE requests: they delete the
-# movie that it has just created.
+# Send the requests of "Final request pipeline" from top to bottom:
+# "Valid POST" creates a new movie and the PUT, PATCH and DELETE requests
+# below it use that movie's id. Run database.sql again to go back to the five
+# starting movies.
 
 @baseUrl = http://localhost:3001
 
@@ -20,74 +22,149 @@
 GET {{baseUrl}}/health/database
 
 
-######## Read ########
+######## Final request pipeline (Week 5 test table) ########
 
-### Get all movies
+### 1. GET all movies
 # Expected: 200 OK, the rows of the movies table as a JSON array
 GET {{baseUrl}}/movies
 
-### Get one existing movie
+### 2a. GET an existing movie
 # Expected: 200 OK, the movie with id 1
 GET {{baseUrl}}/movies/1
 
-### Get a missing movie
+### 2b. GET a missing movie
 # Expected: 404 Not Found, error code MOVIE_NOT_FOUND
 GET {{baseUrl}}/movies/999
 
-### Get a movie with an invalid id
-# Expected: 400 Bad Request, error code INVALID_ID (no SQL is run)
+### 3. Invalid movie id
+# Expected: 400 Bad Request, error code INVALID_ID (validateMovieId)
 GET {{baseUrl}}/movies/abc
 
-
-######## Create (POST) ########
-
-### Create a valid movie
-# Expected: 201 Created, PostgreSQL generates the id
+### 4. Valid POST
+# Expected: 201 Created, Location header /movies/<id>, the text is trimmed
 # @name createMovie
 POST {{baseUrl}}/movies
 Content-Type: application/json
 
 {
-  "title": "Arrival",
+  "title": "  Arrival  ",
   "director": "Denis Villeneuve",
   "year": 2016
 }
 
-### Create an invalid movie
-# Expected: 400 Bad Request, VALIDATION_ERROR with a list of details
+### 5. Missing required POST field
+# Expected: 400 Bad Request, "director is required"
 POST {{baseUrl}}/movies
 Content-Type: application/json
 
 {
-  "title": "",
-  "year": "not a number"
+  "title": "Dune",
+  "year": 2021
 }
 
-
-######## Replace (PUT) ########
-
-### Replace a movie with PUT (complete body)
-# Expected: 200 OK, title, director and year are all replaced, id stays 1
-PUT {{baseUrl}}/movies/1
+### 6. Wrong data type
+# Expected: 400 Bad Request, "title must be a string" and "year must be a number"
+POST {{baseUrl}}/movies
 Content-Type: application/json
 
 {
-  "title": "Inception: Updated Edition",
-  "director": "Christopher Nolan",
-  "year": 2010
+  "title": 123,
+  "director": "Denis Villeneuve",
+  "year": "2021"
 }
 
-### PUT with missing properties (incomplete body)
+### 7. Unknown property
+# Expected: 400 Bad Request, "rating is not allowed"
+POST {{baseUrl}}/movies
+Content-Type: application/json
+
+{
+  "title": "Dune",
+  "director": "Denis Villeneuve",
+  "year": 2021,
+  "rating": 5
+}
+
+### 8. Complete PUT
+# Expected: 200 OK, title, director and year are all replaced
+PUT {{baseUrl}}/movies/{{createMovie.response.body.id}}
+Content-Type: application/json
+
+{
+  "title": "Arrival (Director's Cut)",
+  "director": "Denis Villeneuve",
+  "year": 2016
+}
+
+### 9. Incomplete PUT
 # Expected: 400 Bad Request, "director is required" and "year is required"
-PUT {{baseUrl}}/movies/1
+PUT {{baseUrl}}/movies/{{createMovie.response.body.id}}
 Content-Type: application/json
 
 {
-  "title": "Inception"
+  "title": "Arrival"
+}
+
+### 10. Valid PATCH with one field
+# Expected: 200 OK, only year changes
+PATCH {{baseUrl}}/movies/{{createMovie.response.body.id}}
+Content-Type: application/json
+
+{
+  "year": 2017
+}
+
+### 11. Empty PATCH
+# Expected: 400 Bad Request, "send at least one of title, director or year"
+PATCH {{baseUrl}}/movies/{{createMovie.response.body.id}}
+Content-Type: application/json
+
+{}
+
+### 12a. DELETE the movie created above
+# Expected: 204 No Content, empty response body
+DELETE {{baseUrl}}/movies/{{createMovie.response.body.id}}
+
+### 12b. Repeat the same DELETE
+# Expected: 404 Not Found, the row no longer exists
+DELETE {{baseUrl}}/movies/{{createMovie.response.body.id}}
+
+
+######## More negative validation tests ########
+
+### Year outside the allowed range
+# Expected: 400 Bad Request, year must be at most the current year + 5
+POST {{baseUrl}}/movies
+Content-Type: application/json
+
+{
+  "title": "Far Future",
+  "director": "Nobody",
+  "year": 2099
+}
+
+### Text that is empty after trimming
+# Expected: 400 Bad Request, "title is not allowed to be empty"
+POST {{baseUrl}}/movies
+Content-Type: application/json
+
+{
+  "title": "   ",
+  "director": "Nobody",
+  "year": 2000
+}
+
+### PATCH with an unknown property
+# Expected: 400 Bad Request, "id is not allowed" (the id cannot be changed)
+PATCH {{baseUrl}}/movies/2
+Content-Type: application/json
+
+{
+  "id": 99
 }
 
 ### PUT a movie that does not exist
-# Expected: 404 Not Found
+# Expected: 404 Not Found (valid body, but no row with id 999)
 PUT {{baseUrl}}/movies/999
 Content-Type: application/json
 
@@ -96,25 +173,6 @@ Content-Type: application/json
   "director": "Jerry Zucker",
   "year": 1990
 }
-
-
-######## Update (PATCH) ########
-
-### Partially update one field
-# Expected: 200 OK, only year changes, title and director stay the same
-PATCH {{baseUrl}}/movies/2
-Content-Type: application/json
-
-{
-  "year": 2000
-}
-
-### PATCH with an empty body
-# Expected: 400 Bad Request, "send at least one of title, director or year"
-PATCH {{baseUrl}}/movies/2
-Content-Type: application/json
-
-{}
 
 ### PATCH a movie that does not exist
 # Expected: 404 Not Found
@@ -125,57 +183,41 @@ Content-Type: application/json
   "year": 2000
 }
 
+### Body that is not a JSON object
+# Expected: 400 Bad Request, "request body must be a JSON object"
+POST {{baseUrl}}/movies
+Content-Type: application/json
 
-######## Delete ########
-
-### Delete the movie created above
-# Expected: 204 No Content, empty response body
-DELETE {{baseUrl}}/movies/{{createMovie.response.body.id}}
-
-### Delete the same movie again
-# Expected: 404 Not Found, the row no longer exists
-DELETE {{baseUrl}}/movies/{{createMovie.response.body.id}}
+["Arrival", "Denis Villeneuve", 2016]
 
 
-######## Filter and sort ########
+######## Filter and sort (validated by movieQuerySchema) ########
 
 ### Filter by director (case-insensitive)
 # Expected: 200 OK, only the Christopher Nolan movies
 GET {{baseUrl}}/movies?director=christopher nolan
 
-### Filter by year
-# Expected: 200 OK, only the movies released in 2019
-GET {{baseUrl}}/movies?year=2019
-
-### Sort by year
-# Expected: 200 OK, all movies from oldest to newest
-GET {{baseUrl}}/movies?sortBy=year
-
-### Sort by title
-# Expected: 200 OK, all movies in alphabetical order
-GET {{baseUrl}}/movies?sortBy=title
-
 ### Filter and sort together
-# Expected: 200 OK, the movies from 2001 onwards, newest last
+# Expected: 200 OK, the movies from 2001 onwards, oldest first
 GET {{baseUrl}}/movies?minYear=2001&sortBy=year
 
 ### No matching movies
 # Expected: 200 OK, an empty array
 GET {{baseUrl}}/movies?director=Nobody
 
-### Unsupported sortBy value
+### Invalid query parameters
 # Expected: 400 Bad Request, error code INVALID_QUERY
-GET {{baseUrl}}/movies?sortBy=rating
+GET {{baseUrl}}/movies?year=abc&sortBy=rating
 
 
 ######## Fallback and error-handling middleware ########
 
 ### Request an unknown route
-# Expected: 404 Not Found, error code ROUTE_NOT_FOUND
+# Expected: 404 Not Found, error code ROUTE_NOT_FOUND (notFoundHandler)
 GET {{baseUrl}}/does-not-exist
 
 ### Body that is not valid JSON
-# Expected: 400 Bad Request, error code INVALID_JSON
+# Expected: 400 Bad Request, error code INVALID_JSON (errorHandler)
 # (Kept last: the broken body confuses the syntax colouring below it.)
 POST {{baseUrl}}/movies
 Content-Type: application/json

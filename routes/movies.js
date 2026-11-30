@@ -15,14 +15,33 @@ import {
 import validateMovieId from "../middleware/validateMovieId.js";
 import validateMovieQuery from "../middleware/validateMovieQuery.js";
 import validateMovie from "../middleware/validateMovie.js";
+import {
+  movieCreateSchema,
+  movieUpdateSchema,
+} from "../validation/movieValidation.js";
 
 const router = Router();
 
 router.get("/", validateMovieQuery, getMovies);
+
 router.get("/:id", validateMovieId, getMovieById);
-router.post("/", validateMovie(false), addMovie);
-router.put("/:id", validateMovieId, validateMovie(false), replaceMovie);
-router.patch("/:id", validateMovieId, validateMovie(true), updateMovie);
+
+router.post("/", validateMovie(movieCreateSchema), addMovie);
+
+router.put(
+  "/:id",
+  validateMovieId,
+  validateMovie(movieCreateSchema),
+  replaceMovie,
+);
+
+router.patch(
+  "/:id",
+  validateMovieId,
+  validateMovie(movieUpdateSchema),
+  updateMovie,
+);
+
 router.delete("/:id", validateMovieId, deleteMovie);
 
 export default router;
