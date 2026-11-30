@@ -1,22 +1,22 @@
-// Automated tests for the database-backed Movie API (Week 4). Run with: npm test
+// Automated tests for the database-backed Movie API. Run with: npm test
 //
 // The tests use their own database, backend_course_test, so they never touch
 // the movies in backend_course. Before the tests run, database.sql is executed
 // in the test database, so every run starts from the same five movies.
 // The connection settings (host, port, user, password) come from .env.
 // The tests share one server and one table, so they run in order.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { Client } from "pg";
+
 process.env.NODE_ENV = "test";
 process.env.PGDATABASE = "backend_course_test"; // set before dotenv: not overwritten
 
-require("dotenv").config({ quiet: true });
-
-const { test, before, after } = require("node:test");
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const { Client } = require("pg");
-const app = require("../app");
-const pool = require("../db");
+// Dynamic imports: static imports would run before the two lines above, and
+// config/db.js would then connect to the real database.
+const { default: app } = await import("../app.js");
+const { default: pool } = await import("../config/db.js");
 
 const TEST_DATABASE = process.env.PGDATABASE;
 let server;
@@ -49,7 +49,7 @@ before(async () => {
   assert.equal(TEST_DATABASE, "backend_course_test"); // safety check
   await createTestDatabaseIfMissing();
   const sql = fs.readFileSync(
-    path.join(__dirname, "..", "database.sql"),
+    new URL("../database.sql", import.meta.url),
     "utf8",
   );
   await pool.query(sql);
