@@ -1,14 +1,17 @@
 // Application setup: global middleware, the routers and the fallback and
-// error handlers. The Movie endpoints are in routes/movies.js, the HTTP logic
-// in controllers/, the SQL in models/ and the request checks in middleware/.
+// error handlers. The endpoints are in routes/ (movies.js and auth.js), the
+// HTTP logic in controllers/, the SQL in models/ and the request checks
+// (authentication, authorization, validation) in middleware/.
 //
-// config/db.js is imported first: it loads .env before anything else reads
-// process.env.
+// config/db.js is imported first: it loads .env (config/env.js) before
+// anything else reads process.env.
 import { checkDatabaseConnection } from "./config/db.js";
+import { JWT_EXPIRES_IN } from "./config/jwt.js";
 import express from "express";
 import morgan from "morgan";
 import { pathToFileURL } from "node:url";
 import movieRouter from "./routes/movies.js";
+import authRouter from "./routes/auth.js";
 import simpleLogger from "./middleware/simpleLogger.js";
 import notFoundHandler from "./middleware/notFoundHandler.js";
 import errorHandler from "./middleware/errorHandler.js";
@@ -35,6 +38,7 @@ app.get("/health/database", async (req, res) => {
   res.json({ status: "ok", databaseTime });
 });
 
+app.use("/auth", authRouter); // POST /auth/register, POST /auth/login, GET /auth/me
 app.use("/movies", movieRouter);
 
 /* ---------- Fallback and error handling (after all routes) ---------- */
@@ -55,6 +59,9 @@ if (
     console.log(`Movie API running at http://localhost:${PORT}/movies`);
     console.log(
       `Data storage: PostgreSQL database "${process.env.PGDATABASE}" on ${process.env.PGHOST}:${process.env.PGPORT}`,
+    );
+    console.log(
+      `Auth: POST /auth/register, POST /auth/login (JWT valid for ${JWT_EXPIRES_IN})`,
     );
     // A new process id after every restart: the data is still the same.
     console.log(

@@ -1,18 +1,187 @@
-# Movie API — REST Client requests (Week 5: modular structure + Joi validation)
+# Movie API — REST Client requests (Week 6: authentication and authorization)
 # Start the server first: npm start
 # Click "Send Request" above a request, or press Ctrl+Alt+R (Cmd+Alt+R on macOS).
 #
-# Request pipeline of every /movies route (routes/movies.js):
-#   Router -> validateMovieId -> validateMovie(Joi schema) -> Controller -> Model -> PostgreSQL
-# A 400 from validateMovieId or validateMovie is sent before the Controller
-# runs, so invalid requests never reach the SQL.
+# Request pipeline of a protected /movies route (routes/movies.js):
+#   Router -> authenticate -> authorize -> validation -> Controller -> Model -> PostgreSQL
 #
-# Send the requests of "Final request pipeline" from top to bottom:
-# "Valid POST" creates a new movie and the PUT, PATCH and DELETE requests
-# below it use that movie's id. Run database.sql again to go back to the five
-# starting movies.
+# Access rules:
+#   GET           public, no token
+#   POST          logged-in user   (Authorization: Bearer {{token}})
+#   PUT / PATCH   logged-in user   (Authorization: Bearer {{token}})
+#   DELETE        admin only       (Authorization: Bearer {{adminToken}})
+#
+# One-time setup for the admin: send "Register the admin account" once, then
+# run this in the pgAdmin Query Tool of backend_course and log in again:
+#   UPDATE users SET role = 'admin' WHERE email = 'admin@example.com';
+#
+# Send "Login" and "Login as admin" first: {{token}} and {{adminToken}} below
+# are read from their responses. Run database.sql again to go back to the
+# five starting movies (the users are kept).
 
 @baseUrl = http://localhost:3001
+
+
+######## Week 6: registration and login ########
+
+### Register a new user
+# Expected: 201 Created, the user with role "user", no password or hash
+# (409 if joe@example.com is already registered)
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "joe@example.com",
+  "password": "mySecret123"
+}
+
+### Register the same user again
+# Expected: 409 Conflict, error code EMAIL_ALREADY_REGISTERED
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "joe@example.com",
+  "password": "anotherPassword1"
+}
+
+### Register with invalid data
+# Expected: 400 Bad Request, "email must be a valid email" and a too short password
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "not-an-email",
+  "password": "short"
+}
+
+### Register the admin account (send once, then change the role in pgAdmin)
+# Expected: 201 Created with role "user" (409 if it already exists)
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "admin@example.com",
+  "password": "adminSecret123"
+}
+
+### Login
+# Expected: 200 OK, { "token": "eyJhbGciOiJIUzI1NiIs..." }
+# @name login
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "joe@example.com",
+  "password": "mySecret123"
+}
+
+### Read the token from the login response
+
+@token = {{login.response.body.$.token}}
+
+### Login with an incorrect password
+# Expected: 401 Unauthorized, error code INVALID_CREDENTIALS
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "joe@example.com",
+  "password": "wrongPassword"
+}
+
+### Login with an unknown user
+# Expected: 401 Unauthorized, the same error as for a wrong password
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "nobody@example.com",
+  "password": "mySecret123"
+}
+
+### Login as admin
+# Expected: 200 OK, a token with "role": "admin" (after the UPDATE in pgAdmin)
+# @name adminLogin
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@example.com",
+  "password": "adminSecret123"
+}
+
+### Read the admin token from the admin login response
+
+@adminToken = {{adminLogin.response.body.$.token}}
+
+### Current user (optional extension)
+# Expected: 200 OK, id, email, role and createdAt of the logged-in user
+GET {{baseUrl}}/auth/me
+Authorization: Bearer {{token}}
+
+
+######## Week 6: public, protected and admin-only routes ########
+
+### Public request without a token
+# Expected: 200 OK, the list of movies
+GET {{baseUrl}}/movies
+
+### Protected request without a token
+# Expected: 401 Unauthorized, error code AUTH_REQUIRED
+POST {{baseUrl}}/movies
+Content-Type: application/json
+
+{
+  "title": "Dune",
+  "director": "Denis Villeneuve",
+  "year": 2021
+}
+
+### Protected request with an invalid token
+# Expected: 401 Unauthorized, error code INVALID_TOKEN
+POST {{baseUrl}}/movies
+Authorization: Bearer not-a-real-token
+Content-Type: application/json
+
+{
+  "title": "Dune",
+  "director": "Denis Villeneuve",
+  "year": 2021
+}
+
+### Protected request with a valid user token
+# Expected: 201 Created
+# @name protectedCreate
+POST {{baseUrl}}/movies
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "title": "Dune",
+  "director": "Denis Villeneuve",
+  "year": 2021
+}
+
+### PATCH with a valid user token
+# Expected: 200 OK, only year changes
+PATCH {{baseUrl}}/movies/{{protectedCreate.response.body.id}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "year": 2022
+}
+
+### Admin-only route with a user token
+# Expected: 403 Forbidden, error code FORBIDDEN, the movie is not deleted
+DELETE {{baseUrl}}/movies/{{protectedCreate.response.body.id}}
+Authorization: Bearer {{token}}
+
+### Admin-only route with an admin token
+# Expected: 204 No Content
+DELETE {{baseUrl}}/movies/{{protectedCreate.response.body.id}}
+Authorization: Bearer {{adminToken}}
 
 
 ######## Database health ########
@@ -22,7 +191,7 @@
 GET {{baseUrl}}/health/database
 
 
-######## Final request pipeline (Week 5 test table) ########
+######## Week 5 request pipeline (now with tokens) ########
 
 ### 1. GET all movies
 # Expected: 200 OK, the rows of the movies table as a JSON array
@@ -44,6 +213,7 @@ GET {{baseUrl}}/movies/abc
 # Expected: 201 Created, Location header /movies/<id>, the text is trimmed
 # @name createMovie
 POST {{baseUrl}}/movies
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -55,6 +225,7 @@ Content-Type: application/json
 ### 5. Missing required POST field
 # Expected: 400 Bad Request, "director is required"
 POST {{baseUrl}}/movies
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -65,6 +236,7 @@ Content-Type: application/json
 ### 6. Wrong data type
 # Expected: 400 Bad Request, "title must be a string" and "year must be a number"
 POST {{baseUrl}}/movies
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -76,6 +248,7 @@ Content-Type: application/json
 ### 7. Unknown property
 # Expected: 400 Bad Request, "rating is not allowed"
 POST {{baseUrl}}/movies
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -88,6 +261,7 @@ Content-Type: application/json
 ### 8. Complete PUT
 # Expected: 200 OK, title, director and year are all replaced
 PUT {{baseUrl}}/movies/{{createMovie.response.body.id}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -99,6 +273,7 @@ Content-Type: application/json
 ### 9. Incomplete PUT
 # Expected: 400 Bad Request, "director is required" and "year is required"
 PUT {{baseUrl}}/movies/{{createMovie.response.body.id}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -108,6 +283,7 @@ Content-Type: application/json
 ### 10. Valid PATCH with one field
 # Expected: 200 OK, only year changes
 PATCH {{baseUrl}}/movies/{{createMovie.response.body.id}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -117,6 +293,7 @@ Content-Type: application/json
 ### 11. Empty PATCH
 # Expected: 400 Bad Request, "send at least one of title, director or year"
 PATCH {{baseUrl}}/movies/{{createMovie.response.body.id}}
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {}
@@ -124,10 +301,12 @@ Content-Type: application/json
 ### 12a. DELETE the movie created above
 # Expected: 204 No Content, empty response body
 DELETE {{baseUrl}}/movies/{{createMovie.response.body.id}}
+Authorization: Bearer {{adminToken}}
 
 ### 12b. Repeat the same DELETE
 # Expected: 404 Not Found, the row no longer exists
 DELETE {{baseUrl}}/movies/{{createMovie.response.body.id}}
+Authorization: Bearer {{adminToken}}
 
 
 ######## More negative validation tests ########
@@ -135,6 +314,7 @@ DELETE {{baseUrl}}/movies/{{createMovie.response.body.id}}
 ### Year outside the allowed range
 # Expected: 400 Bad Request, year must be at most the current year + 5
 POST {{baseUrl}}/movies
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -146,6 +326,7 @@ Content-Type: application/json
 ### Text that is empty after trimming
 # Expected: 400 Bad Request, "title is not allowed to be empty"
 POST {{baseUrl}}/movies
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -157,6 +338,7 @@ Content-Type: application/json
 ### PATCH with an unknown property
 # Expected: 400 Bad Request, "id is not allowed" (the id cannot be changed)
 PATCH {{baseUrl}}/movies/2
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -166,6 +348,7 @@ Content-Type: application/json
 ### PUT a movie that does not exist
 # Expected: 404 Not Found (valid body, but no row with id 999)
 PUT {{baseUrl}}/movies/999
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -177,6 +360,7 @@ Content-Type: application/json
 ### PATCH a movie that does not exist
 # Expected: 404 Not Found
 PATCH {{baseUrl}}/movies/999
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -186,6 +370,7 @@ Content-Type: application/json
 ### Body that is not a JSON object
 # Expected: 400 Bad Request, "request body must be a JSON object"
 POST {{baseUrl}}/movies
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 ["Arrival", "Denis Villeneuve", 2016]
@@ -220,6 +405,7 @@ GET {{baseUrl}}/does-not-exist
 # Expected: 400 Bad Request, error code INVALID_JSON (errorHandler)
 # (Kept last: the broken body confuses the syntax colouring below it.)
 POST {{baseUrl}}/movies
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 { "title": "Oops",

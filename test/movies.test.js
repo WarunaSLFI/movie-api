@@ -1,84 +1,39 @@
 // Automated tests for the database-backed Movie API. Run with: npm test
 //
-// The tests use their own database, backend_course_test, so they never touch
-// the movies in backend_course. Before the tests run, database.sql is executed
-// in the test database, so every run starts from the same five movies.
-// The connection settings (host, port, user, password) come from .env.
-// The tests share one server and one table, so they run in order.
+// test/helpers.js resets the test database backend_course_test and starts
+// the server. The tests share one server and one table, so they run in order.
+//
+// Week 6: POST, PUT and PATCH need a logged-in user and DELETE needs an
+// admin, so the write requests here are sent with the token of a test user
+// (asUser) or a test admin (asAdmin). GET requests are public and are sent
+// without a token. The authentication and authorization rules themselves are
+// tested in auth.test.js.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import { Client } from "pg";
+import {
+  pool,
+  startTestServer,
+  stopTestServer,
+  request,
+  withToken,
+  createUserAndLogin,
+} from "./helpers.js";
 
-process.env.NODE_ENV = "test";
-process.env.PGDATABASE = "backend_course_test"; // set before dotenv: not overwritten
-
-// Dynamic imports: static imports would run before the two lines above, and
-// config/db.js would then connect to the real database.
-const { default: app } = await import("../app.js");
-const { default: pool } = await import("../config/db.js");
-
-const TEST_DATABASE = process.env.PGDATABASE;
-let server;
 let baseUrl;
-
-// Creates the test database the first time the tests are run.
-async function createTestDatabaseIfMissing() {
-  const client = new Client({
-    host: process.env.PGHOST,
-    port: Number(process.env.PGPORT),
-    user: process.env.PGUSER,
-    password: process.env.PGPASSWORD,
-    database: "postgres",
-  });
-  await client.connect();
-  try {
-    const result = await client.query(
-      "SELECT 1 FROM pg_database WHERE datname = $1",
-      [TEST_DATABASE],
-    );
-    if (result.rows.length === 0) {
-      await client.query(`CREATE DATABASE ${TEST_DATABASE}`);
-    }
-  } finally {
-    await client.end();
-  }
-}
+let userToken;
+let asUser; // sends requests with the token of a normal user
+let asAdmin; // sends requests with the token of an admin
 
 before(async () => {
-  assert.equal(TEST_DATABASE, "backend_course_test"); // safety check
-  await createTestDatabaseIfMissing();
-  const sql = fs.readFileSync(
-    new URL("../database.sql", import.meta.url),
-    "utf8",
+  baseUrl = await startTestServer();
+  userToken = await createUserAndLogin("user@example.com", "user-password-1");
+  asUser = withToken(userToken);
+  asAdmin = withToken(
+    await createUserAndLogin("admin@example.com", "admin-password-1", "admin"),
   );
-  await pool.query(sql);
-
-  server = app.listen(0); // any free port
-  await new Promise((resolve) => server.once("listening", resolve));
-  baseUrl = `http://localhost:${server.address().port}`;
 });
 
-after(async () => {
-  server.close();
-  await pool.end();
-});
-
-async function request(method, urlPath, body) {
-  const init = { method, headers: {} };
-  if (body !== undefined) {
-    init.headers["Content-Type"] = "application/json";
-    init.body = typeof body === "string" ? body : JSON.stringify(body);
-  }
-  const res = await fetch(baseUrl + urlPath, init);
-  const text = await res.text();
-  return {
-    status: res.status,
-    headers: res.headers,
-    text,
-    body: text ? JSON.parse(text) : null,
-  };
-}
+after(stopTestServer);
 
 // Reads a row straight from PostgreSQL, without the API.
 async function databaseRow(id) {
@@ -212,7 +167,7 @@ test("invalid year and unsupported sortBy return 400", async () => {
 /* ---------- Create ---------- */
 
 test("POST /movies creates a row and PostgreSQL generates the id", async () => {
-  const res = await request("POST", "/movies", {
+  const res = await asUser("POST", "/movies", {
     title: "  Arrival  ", // Joi trims the text before it is stored
     director: "Denis Villeneuve",
     year: 2016,
@@ -236,7 +191,7 @@ test("POST /movies creates a row and PostgreSQL generates the id", async () => {
 });
 
 test("POST /movies with invalid data returns all validation details", async () => {
-  const res = await request("POST", "/movies", {
+  const res = await asUser("POST", "/movies", {
     title: "",
     year: "not a number",
   });
@@ -255,7 +210,7 @@ test("POST /movies with invalid data returns all validation details", async () =
 });
 
 test("POST /movies with a missing required field returns 400", async () => {
-  const res = await request("POST", "/movies", {
+  const res = await asUser("POST", "/movies", {
     title: "Dune",
     year: 2021,
   });
@@ -264,7 +219,7 @@ test("POST /movies with a missing required field returns 400", async () => {
 });
 
 test("POST /movies with wrong data types returns 400", async () => {
-  const res = await request("POST", "/movies", {
+  const res = await asUser("POST", "/movies", {
     title: 123,
     director: "Denis Villeneuve",
     year: "2021", // a string, not a number
@@ -277,7 +232,7 @@ test("POST /movies with wrong data types returns 400", async () => {
 });
 
 test("POST /movies with an unknown property returns 400", async () => {
-  const res = await request("POST", "/movies", {
+  const res = await asUser("POST", "/movies", {
     id: 100, // the client cannot choose the id
     title: "Dune",
     director: "Denis Villeneuve",
@@ -292,7 +247,7 @@ test("POST /movies with an unknown property returns 400", async () => {
 });
 
 test("POST /movies checks the year limits 1888 and current year + 5", async () => {
-  const tooOld = await request("POST", "/movies", {
+  const tooOld = await asUser("POST", "/movies", {
     title: "Older than film",
     director: "Nobody",
     year: 1887,
@@ -302,7 +257,7 @@ test("POST /movies checks the year limits 1888 and current year + 5", async () =
     "year must be greater than or equal to 1888",
   ]);
 
-  const tooNew = await request("POST", "/movies", {
+  const tooNew = await asUser("POST", "/movies", {
     title: "Far future",
     director: "Nobody",
     year: maximumYear + 1,
@@ -312,7 +267,7 @@ test("POST /movies checks the year limits 1888 and current year + 5", async () =
     `year must be less than or equal to ${maximumYear}`,
   ]);
 
-  const decimal = await request("POST", "/movies", {
+  const decimal = await asUser("POST", "/movies", {
     title: "Half a year",
     director: "Nobody",
     year: 2000.5,
@@ -322,7 +277,7 @@ test("POST /movies checks the year limits 1888 and current year + 5", async () =
 });
 
 test("POST /movies rejects text longer than 255 characters", async () => {
-  const res = await request("POST", "/movies", {
+  const res = await asUser("POST", "/movies", {
     title: "x".repeat(256),
     director: "   ", // only spaces: empty after trimming
     year: 2000,
@@ -335,7 +290,7 @@ test("POST /movies rejects text longer than 255 characters", async () => {
 });
 
 test("POST /movies with a body that is not a JSON object returns 400", async () => {
-  const res = await request("POST", "/movies", ["Arrival"]);
+  const res = await asUser("POST", "/movies", ["Arrival"]);
   assert.equal(res.status, 400);
   assert.deepEqual(res.body.error.details, [
     "request body must be a JSON object",
@@ -343,7 +298,10 @@ test("POST /movies with a body that is not a JSON object returns 400", async () 
 });
 
 test("POST /movies without a body returns the required-field errors", async () => {
-  const res = await fetch(`${baseUrl}/movies`, { method: "POST" });
+  const res = await fetch(`${baseUrl}/movies`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${userToken}` },
+  });
   assert.equal(res.status, 400);
   assert.deepEqual((await res.json()).error.details, [
     "title is required",
@@ -360,11 +318,11 @@ test("invalid data never reaches the Controller or the database", async () => {
     throw new Error("the database must not be called");
   };
   try {
-    const invalidBody = await request("POST", "/movies", { title: "" });
+    const invalidBody = await asUser("POST", "/movies", { title: "" });
     assert.equal(invalidBody.status, 400);
     assert.equal(invalidBody.body.error.code, "VALIDATION_ERROR");
 
-    const invalidId = await request("PUT", "/movies/abc", { title: "" });
+    const invalidId = await asUser("PUT", "/movies/abc", { title: "" });
     assert.equal(invalidId.status, 400);
     assert.equal(invalidId.body.error.code, "INVALID_ID"); // id is checked first
   } finally {
@@ -373,15 +331,28 @@ test("invalid data never reaches the Controller or the database", async () => {
 });
 
 test("POST /movies with broken JSON returns 400", async () => {
-  const res = await request("POST", "/movies", '{ "title": ');
+  const res = await asUser("POST", "/movies", '{ "title": ');
   assert.equal(res.status, 400);
   assert.equal(res.body.error.code, "INVALID_JSON");
+});
+
+test("POST /movies with an unsupported charset returns 415", async () => {
+  const res = await fetch(`${baseUrl}/movies`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${userToken}`,
+      "Content-Type": "application/json; charset=latin1",
+    },
+    body: JSON.stringify({ title: "Up", director: "Pete Docter", year: 2009 }),
+  });
+  assert.equal(res.status, 415);
+  assert.equal((await res.json()).error.code, "UNSUPPORTED_MEDIA_TYPE");
 });
 
 /* ---------- Replace (PUT) ---------- */
 
 test("PUT /movies/1 replaces all editable fields and keeps the id", async () => {
-  const res = await request("PUT", "/movies/1", {
+  const res = await asUser("PUT", "/movies/1", {
     title: "Inception: Updated Edition",
     director: "Christopher Nolan",
     year: 2011,
@@ -397,7 +368,7 @@ test("PUT /movies/1 replaces all editable fields and keeps the id", async () => 
 });
 
 test("PUT with an unknown property is rejected", async () => {
-  const res = await request("PUT", "/movies/1", {
+  const res = await asUser("PUT", "/movies/1", {
     title: "Inception",
     director: "Christopher Nolan",
     year: 2010,
@@ -408,7 +379,7 @@ test("PUT with an unknown property is rejected", async () => {
 });
 
 test("PUT with a missing property is rejected and nothing changes", async () => {
-  const res = await request("PUT", "/movies/1", { title: "Inception" });
+  const res = await asUser("PUT", "/movies/1", { title: "Inception" });
   assert.equal(res.status, 400);
   assert.deepEqual(res.body.error.details, [
     "director is required",
@@ -418,7 +389,7 @@ test("PUT with a missing property is rejected and nothing changes", async () => 
 });
 
 test("PUT on a missing movie returns 404", async () => {
-  const res = await request("PUT", "/movies/999", {
+  const res = await asUser("PUT", "/movies/999", {
     title: "Ghost",
     director: "Jerry Zucker",
     year: 1990,
@@ -430,7 +401,7 @@ test("PUT on a missing movie returns 404", async () => {
 /* ---------- Update (PATCH) ---------- */
 
 test("PATCH changes only the properties that are sent", async () => {
-  const res = await request("PATCH", "/movies/2", { year: 2000 });
+  const res = await asUser("PATCH", "/movies/2", { year: 2000 });
   assert.equal(res.status, 200);
   assert.deepEqual(res.body, {
     id: 2,
@@ -441,7 +412,7 @@ test("PATCH changes only the properties that are sent", async () => {
 });
 
 test("PATCH can change several properties at once", async () => {
-  const res = await request("PATCH", "/movies/2", {
+  const res = await asUser("PATCH", "/movies/2", {
     title: "The Matrix (1999)",
     year: 1999,
   });
@@ -455,7 +426,7 @@ test("PATCH can change several properties at once", async () => {
 });
 
 test("PATCH with an unknown property is rejected and nothing changes", async () => {
-  const res = await request("PATCH", "/movies/2", {
+  const res = await asUser("PATCH", "/movies/2", {
     "title = 'hacked', id": 1,
     director: "Lana and Lilly Wachowski",
   });
@@ -473,17 +444,17 @@ test("PATCH with an unknown property is rejected and nothing changes", async () 
 
 test("PATCH trims text and accepts the 255-character limit", async () => {
   const longTitle = "x".repeat(255);
-  const res = await request("PATCH", "/movies/5", { title: ` ${longTitle} ` });
+  const res = await asUser("PATCH", "/movies/5", { title: ` ${longTitle} ` });
   assert.equal(res.status, 200);
   assert.equal(res.body.title, longTitle);
   assert.equal((await databaseRow(5)).title, longTitle);
 
   // Put the original title back for the tests below.
-  await request("PATCH", "/movies/5", { title: "Spirited Away" });
+  await asUser("PATCH", "/movies/5", { title: "Spirited Away" });
 });
 
 test("PATCH with an empty body returns 400", async () => {
-  const res = await request("PATCH", "/movies/2", {});
+  const res = await asUser("PATCH", "/movies/2", {});
   assert.equal(res.status, 400);
   assert.deepEqual(res.body.error.details, [
     "send at least one of title, director or year",
@@ -491,7 +462,7 @@ test("PATCH with an empty body returns 400", async () => {
 });
 
 test("PATCH with an invalid value returns 400", async () => {
-  const res = await request("PATCH", "/movies/2", { director: "" });
+  const res = await asUser("PATCH", "/movies/2", { director: "" });
   assert.equal(res.status, 400);
   assert.deepEqual(res.body.error.details, [
     "director is not allowed to be empty",
@@ -499,28 +470,28 @@ test("PATCH with an invalid value returns 400", async () => {
 });
 
 test("PATCH on a missing movie returns 404", async () => {
-  const res = await request("PATCH", "/movies/999", { year: 2000 });
+  const res = await asUser("PATCH", "/movies/999", { year: 2000 });
   assert.equal(res.status, 404);
 });
 
 /* ---------- Delete ---------- */
 
 test("DELETE returns 204 with an empty body and removes the row", async () => {
-  const res = await request("DELETE", "/movies/6");
+  const res = await asAdmin("DELETE", "/movies/6");
   assert.equal(res.status, 204);
   assert.equal(res.text, "");
   assert.equal(await databaseRow(6), undefined);
 });
 
 test("deleting the same movie again returns 404", async () => {
-  const res = await request("DELETE", "/movies/6");
+  const res = await asAdmin("DELETE", "/movies/6");
   assert.equal(res.status, 404);
   assert.deepEqual(res.body, notFound);
   assert.equal((await request("GET", "/movies/6")).status, 404);
 });
 
 test("a deleted movie's id is not reused by PostgreSQL", async () => {
-  const res = await request("POST", "/movies", {
+  const res = await asUser("POST", "/movies", {
     title: "Alien",
     director: "Ridley Scott",
     year: 1979,

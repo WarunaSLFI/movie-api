@@ -1,13 +1,9 @@
 // Database configuration: one PostgreSQL connection pool for the whole
 // application. The Models use it to run SQL.
 //
-// .env is loaded here, before the pool is created. With ES Modules every
-// import runs before the code of the importing file, so app.js could not load
-// .env early enough for this module.
-import dotenv from "dotenv";
+// ./env.js loads .env before the pool is created.
+import "./env.js";
 import { Pool } from "pg";
-
-dotenv.config({ quiet: true });
 
 // The settings come from environment variables (.env), so no credentials are
 // written in the code.
